@@ -1,47 +1,36 @@
-# ReActLoopEngine — Deep Dive
+# ReAct loop
 
-## Overview
+<!-- agent-hint
+covers: the ReAct system prompt, how the loop reads a reply, tool calls and tool errors
+source: ovos_agentic_loop/react.py, ovos_agentic_loop/base.py
+generated: no
+verify: python3 docs/check_examples.py
+see: toolboxes.md
+-->
 
-`ReActLoopEngine` (`ovos_agentic_loop/react.py:92`) implements the **ReAct** (Reason + Act) algorithm: a structured prompt loop where an LLM alternates between reasoning steps (*Thought*), tool invocations (*Action*), and tool results (*Observation*) until it produces a *FINAL_ANSWER*.
+This page tells you what `ovos-react-loop` sends to the brain and how it reads the reply.
+Use it when a model does not call your tools as you expect.
 
-`ReActLoopEngine` is a concrete subclass of `AgenticLoopEngine` (`ovos_agentic_loop/base.py:8`), which is itself a `ChatEngine` subclass. From the outside, callers receive exactly one `AgentMessage` back.
+## One question
 
-`ReActLoopEnginePlugin` (`ovos_agentic_loop/factory.py:8`) is the OPM-registered wrapper — a zero-body subclass of `ReActLoopEngine` that exists solely so `pyproject.toml` can point to a stable fully-qualified name.
+1. The loop collects the schema of each tool from its toolboxes.
+2. When there is one tool or more, the loop puts its system prompt before the conversation.
+3. The loop calls the brain.
+4. A reply with `FINAL_ANSWER:` ends the loop. The text after it is the answer.
+5. A reply with `Action:` and `Action Input:` is a tool call. The loop runs the tool.
+6. The loop adds the reply and a user message `Observation: <result>`, then calls again.
+7. A reply without a tool call is the answer as it is.
 
----
+After `max_iterations` tool calls, the loop asks for the best `FINAL_ANSWER:` and returns
+the reply.
 
-## The ReAct Algorithm — Step by Step
+Without tools, the loop adds no system prompt.
 
-1. **Collect tool schemas** — `_collect_tool_schemas()` — `react.py:159`
-   - Iterates `self.toolboxes`, calls `tb.tool_json_list` on each.
-   - Returns a flat list of dicts: `[{name, description, argument_schema, output_schema}, ...]`.
+## The system prompt
 
-2. **Prepend ReAct system message** — `react.py:227`
-   - If at least one tool schema exists, builds a `MessageRole.SYSTEM` message using `_build_react_system(tool_schemas)` — `react.py:38`.
-   - Inserts it as the first message in the local `loop_messages` list (does **not** mutate the caller's list).
-   - If no tools are available, no ReAct prompt is injected and the brain behaves as a plain ChatEngine.
+`<tool schemas>` stands for the tool list as JSON.
 
-3. **Iteration loop** — `react.py:235`
-   - Calls `self.brain.continue_chat(loop_messages, ...)` to get a text response.
-   - Checks for `FINAL_ANSWER:` via `_extract_final_answer()` — `react.py:76`. If found, returns immediately.
-   - Tries to parse an action via `_parse_action()` — `react.py:54`. If no action found, returns the raw text as the final answer.
-   - Calls `_call_tool(tool_name, args)` — `react.py:175`, which dispatches to the first matching toolbox.
-   - Appends the assistant's reasoning step and a `Observation: <result>` user message to `loop_messages`.
-   - Repeats up to `max_iterations` times.
-
-4. **Max-iterations fallback** — `react.py:262`
-   - When the loop exhausts without a final answer, appends a final user message demanding `FINAL_ANSWER:`.
-   - Calls the brain once more; extracts the answer or uses the raw response as-is.
-
----
-
-## Prompt Format
-
-### ReAct System Prompt
-
-Defined in `_REACT_SYSTEM_PROMPT` — `react.py:15`. Injected verbatim with `{tool_schemas}` replaced by `json.dumps(tool_schemas, indent=2)`:
-
-```
+```text
 You have access to tools. On each turn you MUST choose one of:
 
 1. Use a tool:
@@ -54,7 +43,7 @@ You have access to tools. On each turn you MUST choose one of:
    FINAL_ANSWER: <your answer to the user>
 
 Available tools (JSON schema):
-[...JSON array...]
+<tool schemas>
 
 Rules:
 - Never skip the Thought line.
@@ -64,102 +53,30 @@ Rules:
 - Use FINAL_ANSWER: only once, as the last step.
 ```
 
-The `{tool_schemas}` placeholder is replaced by `_build_react_system()` — `react.py:38`.
+Each entry of the tool list has `name`, `description`, `argument_schema` and
+`output_schema`.
 
-### Tool Schema Format
+## How the loop reads a reply
 
-Each schema dict is produced by the OPM `ToolBox.tool_json_list` property (`agent_tools.py:290`):
+- `FINAL_ANSWER:` is case-sensitive. The loop looks for it first. When a reply has both a
+  final answer and an action, the final answer wins.
+- The tool name is the first word after `Action:`.
+- `Action Input:` must start a JSON object. The object can contain other objects.
+- When the JSON is not valid, the reply counts as an answer without a tool call.
 
-```json
-{
-  "name": "web_search",
-  "description": "Search the web...",
-  "argument_schema": { ...pydantic JSON schema... },
-  "output_schema": { ...pydantic JSON schema... }
-}
-```
+## Tool calls and errors
 
-### Message Sequence During a Loop Iteration
+The loop asks the toolboxes in the order of `toolboxes`. The first toolbox that has the
+tool runs it. The result goes to the brain as text.
 
-```
-[SYSTEM]  <ReAct instructions + all tool schemas>
-[USER]    <original conversation history>
-[USER]    <latest user question>
-  --- iteration 1 ---
-[ASSISTANT] Thought: I need to search.\nAction: web_search\nAction Input: {"query":"..."}
-[USER]    Observation: {"results": [...], "query": "..."}
-  --- iteration 2 ---
-[ASSISTANT] Thought: I have the answer.\nFINAL_ANSWER: <answer>
-```
+| Case | The brain gets |
+| :--- | :--- |
+| No toolbox has the tool | `Error: tool '<name>' not found.` |
+| The tool raises an error, or an argument is wrong | `Error: tool '<name>' failed: <error>` |
 
-Observation messages are appended as `MessageRole.USER` — `react.py:257`. This is standard ReAct notation; the LLM distinguishes observation from user input by the `Observation:` prefix.
+The brain can then call a tool again with other arguments.
+
+The loop calls the tools directly, not over the messagebus.
 
 ---
-
-## Action / Observation Parsing
-
-### `_parse_action(text)` — `react.py:54`
-
-Uses regex to extract:
-- `Action:\s*(\S+)` → `tool_name`
-- `Action Input:\s*(\{.*?\})` (DOTALL) → JSON string → `args_dict`
-
-Returns `(tool_name, args_dict)` or `None` if either regex fails or JSON is invalid.
-
-Edge cases:
-- Multi-line JSON in Action Input is supported (DOTALL flag).
-- Invalid JSON silently returns `None`, causing the raw text to be treated as final answer.
-- No `Thought:` enforcement in parsing — the regex only looks for `Action:` / `Action Input:` lines.
-
-### `_extract_final_answer(text)` — `react.py:76`
-
-Simple string search for `FINAL_ANSWER:` (`_FINAL_ANSWER_TOKEN` — `react.py:11`). Returns everything after the token, stripped. Returns `None` if not found.
-
----
-
-## Tool Dispatch
-
-`_call_tool(tool_name, args)` — `react.py:175`:
-
-1. Iterates `self.toolboxes` in registration order.
-2. Calls `tb.get_tool(tool_name)` — returns `None` if not found.
-3. On first match, calls `tb.call_tool(tool_name, args)` (OPM `ToolBox` method with full Pydantic validation).
-4. Converts result to string via `str(result)`.
-5. If no toolbox owns the tool, returns `"Error: tool '<name>' not found."`.
-
-The error string is fed back to the LLM as an `Observation`, giving the brain a chance to recover. Exceptions during tool execution are caught per-toolbox; the loop continues to the next toolbox before falling back to the error string.
-
----
-
-## Brain Injection
-
-The inner LLM (brain) is a `ChatEngine` instance. Two loading paths:
-
-1. **Explicit injection** — `set_brain(brain)` — `react.py:134`. Used in tests and when the caller holds a pre-configured brain instance.
-2. **Config-driven** — `_load_brain()` — `react.py:143`. Called lazily on first `brain` property access (`react.py:130`). Reads `config["brain"]` as an OPM plugin ID, calls `load_chat_plugin(brain_id, config=self.config.get(brain_id, {}))`.
-
-If loading fails for any reason, `brain` property returns `None`. `continue_chat` returns `AgentMessage(role=ASSISTANT, content="Error: no brain configured.")` — `react.py:221`.
-
----
-
-## FINAL_ANSWER Detection
-
-Detection is performed **before** action parsing in each iteration — `react.py:242`. This ensures that if the LLM includes both a `FINAL_ANSWER:` and an `Action:` in the same response (malformed output), the final answer takes priority.
-
----
-
-## Config Reference
-
-| Key | Type | Default | Source |
-| :--- | :--- | :--- | :--- |
-| `brain` | str | `""` | `react.py:150` |
-| `max_iterations` | int | `10` | `react.py:125` |
-| `toolboxes` | List[str] | `[]` | `base.py:58` |
-| `<brain-id>` | dict | `{}` | `react.py:155` — forwarded on load |
-| `<toolbox-id>` | dict | `{}` | `base.py:65` — forwarded on load |
-
----
-
-## No-Tools Behaviour
-
-If `self.toolboxes` is empty, `_collect_tool_schemas()` returns `[]`. The ReAct system prompt is **not** prepended — `react.py:228`. The first brain call either produces a plain response (no action parsing, returned as-is) or a FINAL_ANSWER. The loop will exit on the first iteration in the common case.
+[← Prev](loop-architectures.md) · [Home](index.md) · [Next →](native-toolcall-loop.md)
