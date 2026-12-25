@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.5a2](https://github.com/OpenVoiceOS/ovos-agentic-loop/tree/0.2.5a2) (2026-12-25)
+
+[Full Changelog](https://github.com/OpenVoiceOS/ovos-agentic-loop/compare/0.2.5a1...0.2.5a2)
+
+**Merged pull requests:**
+
+- docs: rewrite the README and add a docs folder [\#29](https://github.com/OpenVoiceOS/ovos-agentic-loop/pull/29) ([openvoiceos-bot](https://github.com/openvoiceos-bot))
+
 ## [0.2.5a1](https://github.com/OpenVoiceOS/ovos-agentic-loop/tree/0.2.5a1) (2026-10-22)
 
 [Full Changelog](https://github.com/OpenVoiceOS/ovos-agentic-loop/compare/0.2.4a3...0.2.5a1)
