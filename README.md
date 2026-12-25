@@ -1,55 +1,117 @@
 # ovos-agentic-loop
 
-[![PyPI](https://img.shields.io/pypi/v/ovos-agentic-loop)](https://pypi.org/project/ovos-agentic-loop/)
-[![License](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
-[![Python](https://img.shields.io/badge/python-%3E%3D3.10-blue)](https://www.python.org/)
+<!-- agent-hint
+covers: what the package does, how to install it, how to put a loop in a persona file, and the Python API
+source: pyproject.toml, ovos_agentic_loop/factory.py, ovos_agentic_loop/base.py, ovos_agentic_loop/react.py
+generated: no
+verify: python3 docs/check_examples.py
+see: docs/index.md
+-->
 
-Agent-loop `ChatEngine` plugins for [OVOS](https://openvoiceos.org). This package implements seven agentic reasoning patterns: ReAct, Plan-and-Execute, Reflexion, Self-Ask, Chain-of-Thought, CRITIC, and Tree-of-Thoughts. It also ships five built-in toolboxes, SKILL.md integration, and AGENTS.md context management. All components ship as standard OPM plugins.
+This package gives an [OpenVoiceOS](https://github.com/OpenVoiceOS) persona eight agent loops.
+A loop sends the question to a language model, which is the brain.
+The loop returns one answer. Six of the loops also run the tools that the brain asks for.
+The package also has six toolboxes and a memory plugin that reads `AGENTS.md` files.
 
----
-
-## Features
-
-- **7 loop architectures**: from simple Chain-of-Thought to full Reflexion and Tree-of-Thoughts beam search
-- **5 built-in toolboxes**: filesystem, shell, web search, clock, math (calculator + unit conversion + statistics)
-- **SKILL.md toolbox**: turns any installed SKILL.md file into an agent tool
-- **AGENTS.md context manager**: loads structured system prompts from AGENTS.md files at runtime
-- **No LLM bundled**: wire any OPM `ChatEngine` as the inner brain
-- **No persona bundled**: compose your own persona using the provided primitives
-
----
-
-## Installation
+## Install
 
 ```bash
-pip install ovos-agentic-loop
-
-# The brain used in the examples below
-pip install ovos-openai-plugin
-
-# Optional: web search support
-pip install 'ovos-agentic-loop[web]'
+uv pip install --prerelease=allow ovos-agentic-loop
 ```
 
----
+The flag is necessary because the stable release does not build the brain from the
+configuration and has no native tool-call loop.
 
-## Quick Start
+The package has no language model. The examples use these packages:
 
-### Minimal ReAct agent with a calculator
+```bash
+# the persona service and a brain for OpenAI-compatible servers
+uv pip install --prerelease=allow ovos-persona ovos-openai-plugin
+
+# optional, for the web_search tool
+uv pip install --prerelease=allow 'ovos-agentic-loop[web]'
+```
+
+The flag is also necessary here. The stable release of `ovos-persona` does not load chat
+engine plugins, and the stable release of `ovos-openai-plugin` has none.
+
+Install the packages in the environment that runs OpenVoiceOS, and restart OpenVoiceOS.
+
+## Configuration
+
+A persona file selects a loop. Save this file as `~/.config/ovos_persona/mathhelper.json`:
+
+```json
+{
+  "name": "MathHelper",
+  "handlers": ["ovos-react-loop"],
+  "ovos-react-loop": {
+    "brain": "ovos-chat-openai-plugin",
+    "ovos-chat-openai-plugin": {
+      "api_url": "http://localhost:11434/v1",
+      "model": "<model-name>",
+      "allow_system_prompts": true
+    },
+    "toolboxes": ["ovos-math-tools", "ovos-clock-tools"]
+  }
+}
+```
+
+Replace `<model-name>` with a model that your server serves.
+`api_url` is the `/v1` base of the server. The brain adds `/chat/completions`.
+Set `key` when your server needs an API key.
+Set `allow_system_prompts` to `true`. The ReAct loop sends its tool list in a system
+message, and the brain removes system messages unless this key is `true`.
+
+The keys go in the section of the loop. The brain section and the toolbox sections go
+inside it.
+
+| Key | Default | Effect |
+| :--- | :--- | :--- |
+| `brain` | `""` | Entry point name of the chat engine that the loop calls. Without a brain, the answer is `Error: no brain configured.` |
+| `toolboxes` | `[]` | Entry point names of the toolboxes that the loop loads |
+| `max_iterations` | `10` | Tool-call cycles of the ReAct, native tool-call and Reflexion loops |
+
+Each other loop has its own limits, see [Loops](docs/loop-architectures.md).
+To make a persona answer on a device, see
+[Personas](https://openvoiceos.github.io/beta-technical-manual/personas/).
+
+## Loops
+
+| Handler | Loop | Tools |
+| :--- | :--- | :--- |
+| `ovos-react-loop` | ReAct: the brain writes each tool call as text | yes |
+| `ovos-native-toolcall-loop` | Native tool calls, with ReAct as the fallback | yes |
+| `ovos-plan-execute-loop` | Plan first, then do each step | yes |
+| `ovos-reflexion-loop` | Answer, judge the answer, try again | yes |
+| `ovos-self-ask-loop` | Split the question into follow-up questions | tools that take one text |
+| `ovos-critic-loop` | Draft, check the claims, revise | tools that take one text |
+| `ovos-chain-of-thought-loop` | One call that reasons step by step | no |
+| `ovos-tree-of-thoughts-loop` | Beam search over reasoning steps | no |
+
+## Safety
+
+A toolbox gives the language model power over your machine.
+The filesystem toolbox can write files, and writing is on by default.
+The shell toolbox is off until you set `allow_shell` to `true`.
+The filesystem, shell and math toolboxes are not sandboxes.
+Load them only when you trust the model and its input, or isolate the process.
+See [Toolboxes](docs/toolboxes.md).
+
+## Use from Python
 
 ```python
 from ovos_agentic_loop.react import ReActLoopEngine
 from ovos_agentic_loop.tools.math import MathToolBox
 from ovos_plugin_manager.templates.agents import AgentMessage, MessageRole
 
-# Wire a local LLM as the brain (any OPM ChatEngine works)
 engine = ReActLoopEngine({
     "brain": "ovos-chat-openai-plugin",
     "ovos-chat-openai-plugin": {
         "api_url": "http://localhost:11434/v1",
+        "model": "<model-name>",
         "allow_system_prompts": True,
     },
-    "max_iterations": 8,
 })
 engine.load_toolboxes([MathToolBox()])
 
@@ -59,105 +121,20 @@ response = engine.continue_chat([
 print(response.content)
 ```
 
-`api_url` is the `/v1` root of the server. The brain adds `/chat/completions` itself. The loop sends its tool instructions as a system message, and `ovos-chat-openai-plugin` discards system messages unless `allow_system_prompts` is true. Without it, the model never sees the tool list and answers without calling a tool.
-
-### Persona JSON (all-in-one config)
-
-```json
-{
-  "name": "MyAgent",
-  "solvers": ["ovos-react-loop"],
-  "ovos-react-loop": {
-    "brain": "ovos-chat-openai-plugin",
-    "ovos-chat-openai-plugin": {
-      "api_url": "http://localhost:11434/v1",
-      "allow_system_prompts": true
-    },
-    "toolboxes": ["ovos-math-tools", "ovos-web-search-tools", "ovos-clock-tools"],
-    "max_iterations": 10
-  }
-}
-```
-
----
-
-## Loop Architectures
-
-| Entry point | Class | Best for |
-|---|---|---|
-| `ovos-react-loop` | `ReActLoopEngine` | General tool-using Q&A |
-| `ovos-plan-execute-loop` | `PlanAndExecuteEngine` | Multi-step tasks requiring a plan |
-| `ovos-reflexion-loop` | `ReflexionEngine` | Tasks requiring self-critique and retry |
-| `ovos-self-ask-loop` | `SelfAskEngine` | Compositional questions needing sub-questions |
-| `ovos-chain-of-thought-loop` | `ChainOfThoughtEngine` | Reasoning without tools (math, logic) |
-| `ovos-critic-loop` | `CRITICEngine` | Factual tasks requiring claim verification |
-| `ovos-tree-of-thoughts-loop` | `TreeOfThoughtsEngine` | Exploration-heavy problems (beam search) |
-
----
-
-## Built-in Toolboxes
-
-| Entry point | Class | Tools |
-|---|---|---|
-| `ovos-math-tools` | `MathToolBox` | `evaluate_expression`, `unit_convert`, `statistics_summary`, `solve_equation` |
-| `ovos-filesystem-tools` | `FileSystemToolBox` | `read_file`, `write_file`, `list_directory`, `search_in_files`, `find_files` |
-| `ovos-shell-tools` | `ShellToolBox` | `run_command` (disabled by default; set `allow_shell: true` to enable) |
-| `ovos-web-search-tools` | `WebSearchToolBox` | `web_search` (requires `ovos-agentic-loop[web]`) |
-| `ovos-clock-tools` | `ClockToolBox` | `get_current_datetime` |
-| `ovos-skill-md-toolbox` | `SkillMDToolBox` | One tool per installed SKILL.md |
-
----
-
-## SKILL.md Integration
-
-Any package that ships a `SKILL.md` file is automatically discovered and exposed as an agent tool:
-
-```markdown
----
-name: my-skill
-description: Does something useful.
----
-You are a helpful assistant specialised in...
-```
-
-The tool name is the slugified `name` field. The SKILL.md body becomes the system prompt for a sub-LLM call.
-
----
-
-## AGENTS.md Context Management
-
-`AgentsMDContextManager` assembles system prompts from `AGENTS.md` files at runtime. These are the same files Claude Code reads at dev-time:
-
-```python
-from ovos_agentic_loop.context.agents_md import AgentsMDContextManager
-
-ctx = AgentsMDContextManager({
-    "agents_md_sources": ["auto"],          # auto-discover from installed packages
-    "include_sections": ["Rules", "Style"], # filter to specific headings
-})
-messages = ctx.build_conversation_context(utterance, session_id="s1")
-```
-
----
-
-## Security Notes
-
-- **`ShellToolBox`**: `allow_shell` defaults to `False`. Only enable with fully-trusted LLMs. The command string is passed directly to `/bin/sh`.
-- **`FileSystemToolBox`**: set `root_path` to restrict file access to a subtree. Without it, the agent can read any world-readable file.
-- **`MathToolBox`**: uses `ast.parse` with an allowlist. `eval()` is never called.
-
----
+The text of the answer depends on the model.
 
 ## Documentation
 
-- [docs/loop-architectures.md](docs/loop-architectures.md): all 7 loop engines with algorithm details
-- [docs/react-loop.md](docs/react-loop.md): ReAct prompt format and parsing
-- [docs/toolboxes.md](docs/toolboxes.md): all toolbox schemas and config keys
-- [docs/skill-md.md](docs/skill-md.md): SKILL.md authoring and packaging guide
-- [docs/agents-md.md](docs/agents-md.md): AGENTS.md context manager reference
-- [docs/opm-integration.md](docs/opm-integration.md): OPM entry points and persona wiring
-
----
+| Page | What you get there |
+| :--- | :--- |
+| [Loops](docs/loop-architectures.md) | The eight loops, their model calls and their limits |
+| [ReAct loop](docs/react-loop.md) | The prompt, how the loop reads a reply, and tool errors |
+| [Native tool-call loop](docs/native-toolcall-loop.md) | The loop that uses the tool calls of the model |
+| [Toolboxes](docs/toolboxes.md) | The tools, their arguments, their settings and their safety limits |
+| [SKILL.md files](docs/skill-md.md) | How a `SKILL.md` file becomes a tool |
+| [AGENTS.md memory](docs/agents-md.md) | A system prompt made from `AGENTS.md` files |
+| [Personas, Python and plugins](docs/opm-integration.md) | Entry points, the Python API and your own loop |
+| [Agentic loops in the OVOS technical manual](https://openvoiceos.github.io/beta-technical-manual/agentic-loop/) | How to choose a loop on an OVOS device |
 
 ## License
 

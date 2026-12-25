@@ -1,351 +1,166 @@
-# ToolBox Plugin Reference
+# Toolboxes
 
-All `ToolBox` classes implement the abstract `ToolBox` base from OPM (`agent_tools.py:56`). Each registers under `opm.agents.toolbox` and implements the single required method `discover_tools() -> List[AgentTool]`.
+<!-- agent-hint
+covers: the six toolboxes, their tools, arguments, results, settings and safety limits
+source: ovos_agentic_loop/tools/math.py, ovos_agentic_loop/tools/filesystem.py, ovos_agentic_loop/tools/shell.py, ovos_agentic_loop/tools/web.py, ovos_agentic_loop/tools/clock.py, ovos_agentic_loop/skills/toolbox.py, pyproject.toml
+generated: no
+verify: python3 docs/check_examples.py
+see: skill-md.md
+-->
 
----
+A toolbox is a plugin that gives tools to a loop. This page tells you what each built-in
+tool does and which settings protect your machine.
 
-## SkillMDToolBox
+## The toolboxes
 
-**Entry point ID**: `ovos-skill-md-toolbox`
-**Source**: `ovos_agentic_loop/skills/toolbox.py:48`
+Name a toolbox in the `toolboxes` list of the loop.
 
-Converts installed SKILL.md files into `AgentTool` instances. Each SKILL.md yields one tool; tool execution calls a sub-`ChatEngine` with the SKILL.md body as the system prompt.
-
-### Tool: (one per SKILL.md, dynamically generated)
-
-Tool name is slugified from the SKILL.md `name` frontmatter field via `_slugify()` (`toolbox.py:12`):
-- Lower-case, non-alphanumeric characters replaced with underscores, leading/trailing underscores stripped.
-- Example: `"web-search"` → `"web_search"`.
-
-| Argument | Type | Required | Description |
-| :--- | :--- | :--- | :--- |
-| `task` | str | yes | Free-text instruction for the skill |
-| `context` | str | no | Additional context or constraints |
-
-| Output field | Type | Description |
+| Toolbox | Class | Tools |
 | :--- | :--- | :--- |
-| `result` | str | Natural-language response from the sub-LLM |
-| `skill_used` | str | The SKILL.md `name` field of the invoked skill |
+| `ovos-math-tools` | `MathToolBox` | `evaluate_expression`, `unit_convert`, `statistics_summary`, `solve_equation` |
+| `ovos-filesystem-tools` | `FileSystemToolBox` | `read_file`, `write_file`, `list_directory`, `search_in_files`, `find_files` |
+| `ovos-shell-tools` | `ShellToolBox` | `run_command` |
+| `ovos-web-search-tools` | `WebSearchToolBox` | `web_search` |
+| `ovos-clock-tools` | `ClockToolBox` | `get_current_datetime` |
+| `ovos-skill-md-toolbox` | `SkillMDToolBox` | one tool for each [SKILL.md file](skill-md.md) |
 
-### Tool Execution (`_invoke_skill`): `toolbox.py:96`
+## Safety
 
-1. Raises `RuntimeError` if no brain has been set.
-2. Builds user content: `args.task` if no context, else `"{task}\n\nContext: {context}"`.
-3. Assembles `[SYSTEM: <skill body>, USER: <user_content>]` and calls `self._brain.continue_chat(messages)`.
-4. Returns `SkillCallOutput(result=response.content, skill_used=entry.name)`.
+A tool runs with the rights of the process that runs the loop. The filesystem, shell and
+math toolboxes are not sandboxes. Load them only when you trust the model and its input.
+Else run the process as a separate user or in a container.
 
-### Config Keys
+## Settings
 
-| Key | Type | Default | Description |
+Put the settings of a toolbox in the section of the loop, under the toolbox name.
+
+| Toolbox | Key | Default | Effect |
 | :--- | :--- | :--- | :--- |
-| `extra_skill_md_paths` | List[str] | `[]` | Additional SKILL.md paths to load |
+| `ovos-filesystem-tools` | `root_path` | `"."` | Base directory of the file tools. A `path` argument outside it is refused, but it is not a security boundary |
+| `ovos-filesystem-tools` | `allow_write` | `true` | `false` turns `write_file` off |
+| `ovos-shell-tools` | `allow_shell` | `false` | `run_command` runs commands only when `true` |
+| `ovos-shell-tools` | `allowed_commands` | `[]` | A filter on how a command starts. It is not a security boundary |
+| `ovos-shell-tools` | `max_timeout` | `120` | Upper limit in seconds for the `timeout` argument |
+| `ovos-skill-md-toolbox` | `extra_skill_md_paths` | `[]` | More `SKILL.md` files to load |
 
-### Brain Injection
-
-`set_brain(brain: ChatEngine)` (`toolbox.py:87`). Must be called before any tool invocation. The owning `ReActLoopEngine` does **not** auto-share its brain; manual wiring is required (see AUDIT ISSUE-002).
-
-### Example Persona Config
+This persona has file tools that do not write:
 
 ```json
 {
-  "ovos-skill-md-toolbox": {
-    "extra_skill_md_paths": ["/home/user/custom/SKILL.md"]
+  "name": "FileReader",
+  "handlers": ["ovos-react-loop"],
+  "ovos-react-loop": {
+    "brain": "ovos-chat-openai-plugin",
+    "ovos-chat-openai-plugin": {
+      "api_url": "http://localhost:11434/v1",
+      "model": "<model-name>",
+      "allow_system_prompts": true
+    },
+    "toolboxes": ["ovos-filesystem-tools"],
+    "ovos-filesystem-tools": {
+      "root_path": "/srv/agent",
+      "allow_write": false
+    }
   }
 }
 ```
 
----
+## Arguments
 
-## FileSystemToolBox
-
-**Entry point ID**: `ovos-filesystem-tools`
-**Source**: `ovos_agentic_loop/tools/filesystem.py:85`
-
-Provides five tools for local filesystem interaction.
-
-### Tool: `read_file`
-
-| Argument | Type | Required | Description |
-| :--- | :--- | :--- | :--- |
-| `path` | str | yes | Absolute or relative path to read |
-
-| Output field | Type | Description |
+| Tool | Argument | Default |
 | :--- | :--- | :--- |
-| `content` | str | UTF-8 file contents or error message |
-| `path` | str | Resolved absolute path |
+| `evaluate_expression` | `expression` | required |
+| `unit_convert` | `value` | required |
+| `unit_convert` | `from_unit` | required |
+| `unit_convert` | `to_unit` | required |
+| `statistics_summary` | `numbers` | required |
+| `solve_equation` | `equation` | required |
+| `read_file` | `path` | required |
+| `write_file` | `path` | required |
+| `write_file` | `content` | required |
+| `list_directory` | `path` | required |
+| `list_directory` | `pattern` | `"*"` |
+| `search_in_files` | `pattern` | required |
+| `search_in_files` | `path` | `"."` |
+| `search_in_files` | `glob` | `"**/*"` |
+| `find_files` | `glob` | required |
+| `find_files` | `path` | `"."` |
+| `run_command` | `command` | required |
+| `run_command` | `cwd` | `"."` |
+| `run_command` | `timeout` | `30` |
+| `web_search` | `query` | required |
+| `web_search` | `max_results` | `5` |
 
-On any `Exception`, returns the exception message in `content` rather than raising (`filesystem.py:127`).
+`get_current_datetime` has no arguments. The arguments of a `SKILL.md` tool are on
+[its page](skill-md.md#the-tool).
 
-### Tool: `write_file`
+## Math
 
-Guarded by `allow_write` config flag (`filesystem.py:140`).
+`evaluate_expression` reads arithmetic with `+ - * / // % **` and these names:
 
-| Argument | Type | Required | Description |
-| :--- | :--- | :--- | :--- |
-| `path` | str | yes | Target file path (parent dirs created automatically) |
-| `content` | str | yes | UTF-8 text to write |
-
-| Output field | Type | Description |
-| :--- | :--- | :--- |
-| `success` | bool | `True` if write succeeded |
-| `path` | str | Resolved absolute path |
-| `message` | str | Human-readable status |
-
-When `allow_write=False`, the tool is still registered in `discover_tools()` (`filesystem.py:264`), with a description noting it is disabled, so the LLM knows the tool exists but is unavailable. The `_write_file` handler checks the flag at call time and returns `success=False`.
-
-### Tool: `list_directory`
-
-| Argument | Type | Default | Description |
-| :--- | :--- | :--- | :--- |
-| `path` | str | required | Directory to list |
-| `pattern` | str | `"*"` | Shell glob filter |
-
-| Output field | Type | Description |
-| :--- | :--- | :--- |
-| `entries` | List[str] | Matching filesystem entry paths (sorted) |
-| `path` | str | Resolved directory path |
-
-### Tool: `search_in_files`
-
-| Argument | Type | Default | Description |
-| :--- | :--- | :--- | :--- |
-| `pattern` | str | required | Regular expression to search |
-| `path` | str | `"."` | Root directory |
-| `glob` | str | `"**/*"` | Glob to select files |
-
-| Output field | Type | Description |
-| :--- | :--- | :--- |
-| `matches` | List[Dict] | Each dict: `{file, line_number, line}` |
-| `total` | int | Count of matching lines |
-
-Invalid regex returns empty results without raising (`filesystem.py:186`).
-
-### Tool: `find_files`
-
-| Argument | Type | Default | Description |
-| :--- | :--- | :--- | :--- |
-| `glob` | str | required | Glob pattern (e.g. `**/*.py`) |
-| `path` | str | `"."` | Root directory |
-
-| Output field | Type | Description |
-| :--- | :--- | :--- |
-| `files` | List[str] | Matched file paths (files only, sorted) |
-| `total` | int | Count of matched files |
-
-### Config Keys
-
-| Key | Type | Default | Description |
-| :--- | :--- | :--- | :--- |
-| `allow_write` | bool | `True` | Set to `False` for read-only agents |
-
-### Example Persona Config
-
-```json
-{
-  "ovos-filesystem-tools": {
-    "allow_write": false
-  }
-}
+```text
+abs, round, sqrt, ceil, floor, log, log10, log2, exp, sin, cos, tan, asin, acos, atan,
+atan2, degrees, radians, factorial, gcd, lcm, pi, e, tau, inf
 ```
 
----
+It returns `result` and, on a failure, `error`. `round` takes one argument.
 
-## ShellToolBox
+`solve_equation` solves an expression in `x` that equals zero, such as `x**2 - 4`. It
+returns `solutions` and `method`. `method` is `symbolic` or `numeric`. The numeric method
+looks for roots from -1000 to 1000, and it can miss some.
 
-**Entry point ID**: `ovos-shell-tools`
-**Source**: `ovos_agentic_loop/tools/shell.py:26`
+`statistics_summary` returns `count`, `mean`, `median`, `stdev`, `minimum`, `maximum` and
+`total`. `stdev` is `null` for one number.
 
-Exposes one tool for executing shell commands.
+`unit_convert` converts between two units of one category. It returns `result`, `category`
+and, on a failure, `error`. Unit names are not case-sensitive.
 
-### Tool: `run_command`
+| Category | Unit names |
+| :--- | :--- |
+| length | `mm cm m km in inch ft foot feet yd yard mi mile miles nmi ly` |
+| mass | `mg g kg t tonne oz lb lbs pound pounds stone ton` |
+| volume | `ml l litre liter cl dl m3 cm3 mm3 tsp tbsp floz cup pt pint qt quart gal gallon` |
+| time | `ns us ms s sec second seconds min minute minutes h hr hour hours d day days week weeks year years` |
+| speed | `m/s mps km/h kph mph knot knots ft/s` |
+| area | `mm2 cm2 m2 km2 ha hectare acre ft2 sqft yd2 mi2` |
+| data | `bit byte b kb kib mb mib gb gib tb tib pb` |
+| temperature | `c celsius °c f fahrenheit °f k kelvin` |
 
-Uses `subprocess.run(..., shell=True, ...)` (`shell.py:75`).
+`b` is a byte, and `kb` is 1000 bytes. `ton` is the short ton of 907.18474 kg. `cup`, `pt`,
+`qt` and `gal` are United States volumes.
 
-| Argument | Type | Default | Description |
-| :--- | :--- | :--- | :--- |
-| `command` | str | required | Shell command to execute |
-| `cwd` | str | `"."` | Working directory |
-| `timeout` | int | `30` | Requested timeout (seconds); capped at `max_timeout` config |
+## Filesystem
 
-| Output field | Type | Description |
-| :--- | :--- | :--- |
-| `stdout` | str | Standard output |
-| `stderr` | str | Standard error (also used for error messages when blocked/timed-out) |
-| `returncode` | int | Exit code (`-1` on timeout or error) |
-| `success` | bool | `True` if `returncode == 0` |
+| Tool | Result |
+| :--- | :--- |
+| `read_file` | `content` and `path`. On a failure, `content` holds the error text |
+| `write_file` | `success`, `path` and `message`. It makes the parent directories |
+| `list_directory` | `entries` and `path` |
+| `search_in_files` | `matches` with `file`, `line_number` and `line`, and `total`. `pattern` is a regular expression |
+| `find_files` | `files` and `total` |
 
-Timeout cap: `effective_timeout = min(args.timeout, config["max_timeout"])` (`shell.py:72`).
+Files are read and written as UTF-8.
 
-On `TimeoutExpired`, returns `returncode=-1` and a message in `stderr` (`shell.py:90`).
+## Shell
 
-When `allow_shell=False`, returns immediately with `returncode=-1` and `"Shell execution is disabled"` in `stderr` (`shell.py:63`).
+`run_command` runs the command in the system shell. It returns `stdout`, `stderr`,
+`returncode` and `success`. When a command runs longer than `timeout` seconds, the result
+is a timeout error. With `allow_shell` off, the result is an error text and no command runs.
 
-### Config Keys
+## Web search
 
-| Key | Type | Default | Description |
-| :--- | :--- | :--- | :--- |
-| `allow_shell` | bool | `False` | Must be explicitly set to `True` to enable execution |
-| `max_timeout` | int | `120` | Maximum allowed timeout in seconds |
-| `allowed_commands` | list[str] | `[]` | Permitted command prefixes. Empty = all allowed. Non-empty = only matching prefixes execute (`shell.py:85`) |
+`web_search` sends the query to DuckDuckGo. It needs the `web` extra, which installs
+`duckduckgo-search`. It returns `results`, each with `title`, `url` and `snippet`, and the
+`query`. Without the extra, the one result says that the package is not installed.
 
-When `allowed_commands` is non-empty, the first word of the command is matched against each prefix. Non-matching commands return `returncode=-1` and `"not permitted"` in `stderr` without any subprocess execution.
+## Clock
 
-### Security Note
+`get_current_datetime` returns `iso`, `date`, `time` and `timezone` of the machine.
 
-`shell=True` passes the command string directly to `/bin/sh`. Always combine `allow_shell: true` with a tight `allowed_commands` list in production environments.
+## Your own toolbox
 
-### Example Persona Config
-
-```json
-{
-  "ovos-shell-tools": {
-    "allow_shell": true,
-    "allowed_commands": ["git", "ls", "cat"],
-    "max_timeout": 30
-  }
-}
-```
-
----
-
-## WebSearchToolBox
-
-**Entry point ID**: `ovos-web-search-tools`
-**Source**: `ovos_agentic_loop/tools/web.py:25`
-
-DuckDuckGo text search. Requires optional dependency `duckduckgo-search>=6.0`.
-
-Install: `pip install 'ovos-agentic-loop[web]'`
-
-### Tool: `web_search`
-
-| Argument | Type | Default | Description |
-| :--- | :--- | :--- | :--- |
-| `query` | str | required | Search query string |
-| `max_results` | int | `5` | Maximum results to return |
-
-| Output field | Type | Description |
-| :--- | :--- | :--- |
-| `results` | List[Dict] | Each dict: `{title, url, snippet}` |
-| `query` | str | The query that was executed |
-
-If `duckduckgo-search` is not installed, returns one result with `title="Package not installed"` and an install instruction in `snippet` (`web.py:65`). No exception is raised; the LLM receives a friendly error observation.
-
-If the search call itself fails, returns one result with `title="Search error"` and the exception message in `snippet` (`web.py:93`).
-
-URL field normalisation: tries `r.get("href", r.get("url", ""))` to handle API key differences across package versions (`web.py:84`).
-
-### Config Keys
-
-None. The config dict is accepted but unused.
-
-### Example Persona Config
-
-```json
-{
-  "ovos-web-search-tools": {}
-}
-```
+A toolbox of yours works with the same `toolboxes` list. See
+[Write a Tool Plugin](https://openvoiceos.github.io/beta-technical-manual/ai-agent-tool-plugin/).
 
 ---
-
-## ClockToolBox
-
-**Entry point ID**: `ovos-clock-tools`
-**Source**: `ovos_agentic_loop/tools/clock.py:22`
-
-No external dependencies. Returns the current system date and time.
-
-### Tool: `get_current_datetime`
-
-No input arguments.
-
-| Output field | Type | Description |
-| :--- | :--- | :--- |
-| `iso` | str | Full ISO-8601 datetime with timezone offset |
-| `date` | str | `YYYY-MM-DD` |
-| `time` | str | `HH:MM:SS` |
-| `timezone` | str | System timezone name (e.g. `"UTC"`, `"EST"`) or UTC offset string |
-
-Implementation: `datetime.now().astimezone()` (`clock.py:53`). Timezone name falls back to `str(now.utcoffset())` if `tzname()` returns empty (`clock.py:54`).
-
-### Config Keys
-
-None.
-
-
----
-
-## MathToolBox
-
-**Entry point ID**: `ovos-math-tools`
-**Source**: `ovos_agentic_loop/tools/math.py`
-
-Safe mathematical operations. No external dependencies required for three of the four tools; `solve_equation` uses `sympy` when installed.
-
-### Tool: `evaluate_expression`
-
-| Argument | Type | Required | Description |
-| :--- | :--- | :--- | :--- |
-| `expression` | str | yes | Math expression string |
-
-| Output field | Type | Description |
-| :--- | :--- | :--- |
-| `result` | float | Numeric result (`nan` on error) |
-| `expression` | str | Original input |
-| `error` | str\|None | Error message on failure |
-
-Evaluation uses `ast.parse` and a whitelist of operators and functions. It never calls `eval()` (`math.py:71`). Supported: `+`, `-`, `*`, `/`, `//`, `%`, `**`, and functions `abs, round, sqrt, ceil, floor, log, log10, log2, exp, sin, cos, tan, asin, acos, atan, atan2, degrees, radians, factorial, gcd, lcm`. Constants: `pi, e, tau, inf`.
-
-### Tool: `unit_convert`
-
-| Argument | Type | Required | Description |
-| :--- | :--- | :--- | :--- |
-| `value` | float | yes | Numeric value to convert |
-| `from_unit` | str | yes | Source unit (case-insensitive) |
-| `to_unit` | str | yes | Target unit (case-insensitive) |
-
-| Output field | Type | Description |
-| :--- | :--- | :--- |
-| `result` | float | Converted value |
-| `category` | str | Measurement category |
-| `error` | str\|None | Error on failure |
-
-Supported categories: `length`, `mass`, `volume`, `time`, `speed`, `area`, `data`, `temperature`. Temperature uses affine conversion (Celsius/Fahrenheit/Kelvin); all others use SI-base linear factors (`math.py:136`). Incompatible categories return an error.
-
-### Tool: `statistics_summary`
-
-| Argument | Type | Required | Description |
-| :--- | :--- | :--- | :--- |
-| `numbers` | list[float] | yes | Values to summarise |
-
-| Output field | Type | Description |
-| :--- | :--- | :--- |
-| `count` | int | Number of values |
-| `mean` | float | Arithmetic mean |
-| `median` | float | Median |
-| `stdev` | float\|None | Sample std deviation (None when n < 2) |
-| `minimum` | float | Min value |
-| `maximum` | float | Max value |
-| `total` | float | Sum |
-
-### Tool: `solve_equation`
-
-| Argument | Type | Required | Description |
-| :--- | :--- | :--- | :--- |
-| `equation` | str | yes | Python expression equal to zero (e.g. `x**2 - 4`) |
-
-| Output field | Type | Description |
-| :--- | :--- | :--- |
-| `solutions` | list[float] | Real-valued roots |
-| `method` | str | `"symbolic"` (sympy) or `"numeric"` (bisection fallback) |
-| `error` | str\|None | Error on failure |
-
-Tries `sympy.solve` first; falls back to bisection scan over `[-1000, 1000]` (`math.py:375`).
-
-### Config Keys
-
-None.
-
----
-[← ReAct Loop](react-loop.md) · [Home](../README.md) · [SKILL.md →](skill-md.md)
+[← Prev](native-toolcall-loop.md) · [Home](index.md) · [Next →](skill-md.md)

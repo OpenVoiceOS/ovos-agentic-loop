@@ -1,517 +1,162 @@
-# Agent Loop Architectures
+# Loops
 
-`ovos-agentic-loop` ships seven distinct loop strategies. Each is a concrete
-`AgenticLoopEngine` (`ovos_agentic_loop/base.py:8`) and is registered as an
-`opm.agents.chat` entry point so `ovos-persona` can load it by ID.
+<!-- agent-hint
+covers: the eight loops, how each one calls the brain, and their configuration keys
+source: ovos_agentic_loop/react.py, ovos_agentic_loop/native_toolcall.py, ovos_agentic_loop/plan_execute.py, ovos_agentic_loop/reflexion.py, ovos_agentic_loop/self_ask.py, ovos_agentic_loop/critic.py, ovos_agentic_loop/chain_of_thought.py, ovos_agentic_loop/tree_of_thoughts.py, ovos_agentic_loop/factory.py
+generated: no
+verify: python3 docs/check_examples.py
+see: toolboxes.md
+-->
 
----
+This page tells you what each loop does with a question, so that you can select one.
 
-## Choosing a loop
+## What all loops share
 
-| Use-case signal | Recommended loop |
+- Each loop is a chat engine in the `opm.agents.chat` group. It returns one assistant message.
+- The brain is a second chat engine, named by the `brain` key.
+- Without a brain, the answer is `Error: no brain configured.`
+- The instructions that the loops send to the brain are in English.
+- A loop ignores the `tools` argument of its caller. It uses its own toolboxes.
+- An error from the brain goes to the caller of the loop.
+
+## Which loop
+
+| Task | Loop |
 | :--- | :--- |
-| No tools, pure reasoning / arithmetic / logic | **Chain-of-Thought** |
-| Tool use with a brain that has native function-calling | **Native Tool-Call** |
-| Single-turn tool use, any text brain (no native tools) | **ReAct** |
-| Multi-step task with distinct, sequenced sub-goals | **Plan-and-Execute** |
-| Correctness matters, agent may fail on first attempt | **Reflexion** |
-| Multi-hop knowledge question (chain of facts) | **Self-Ask** |
-| Answer contains verifiable factual claims | **CRITIC** |
-| Multiple solution strategies exist, want the best one | **Tree-of-Thoughts** |
+| Answer with the help of tools | `ovos-native-toolcall-loop` with a brain that has native tool calls, else `ovos-react-loop` |
+| Do several steps in order | `ovos-plan-execute-loop` |
+| Try again when the first answer is weak | `ovos-reflexion-loop` |
+| Join several facts that a search finds | `ovos-self-ask-loop` |
+| Check the facts of an answer | `ovos-critic-loop` |
+| Reason without tools | `ovos-chain-of-thought-loop` |
+| Compare several ways to solve a problem | `ovos-tree-of-thoughts-loop` |
 
-The loops are not mutually exclusive.  Reflexion *wraps* ReAct internally, so
-it inherits every ReAct capability while adding the self-correction outer loop.
-Plan-and-Execute uses its own mini-ReAct sub-loop per step. **Native Tool-Call**
-subclasses ReAct and falls back to it when the brain has no native function-calling.
+## Limits and other keys
 
----
+Put a key in the section of its loop. All loops also read `brain`.
 
-## Native Tool-Call: provider-native function calling
+| Handler | Key | Default | Effect |
+| :--- | :--- | :--- | :--- |
+| `ovos-react-loop` | `max_iterations` | `10` | Tool-call cycles before the loop asks for the final answer |
+| `ovos-native-toolcall-loop` | `max_iterations` | `10` | Tool-call cycles before the loop asks for a text answer |
+| `ovos-plan-execute-loop` | `max_step_iterations` | `5` | Brain calls for one plan step |
+| `ovos-plan-execute-loop` | `max_steps` | `10` | Plan steps that the loop does |
+| `ovos-reflexion-loop` | `max_reflections` | `3` | Attempts before the loop returns the last answer |
+| `ovos-reflexion-loop` | `max_iterations` | `10` | Tool-call cycles in one attempt |
+| `ovos-self-ask-loop` | `max_follow_ups` | `8` | Follow-up turns before the loop asks for the final answer |
+| `ovos-critic-loop` | `max_critique_rounds` | `2` | Rounds of check and revision |
+| `ovos-chain-of-thought-loop` | `system_prompt` | `""` | Text that the loop puts before its instruction |
+| `ovos-tree-of-thoughts-loop` | `n_branches` | `3` | Candidate steps for each branch |
+| `ovos-tree-of-thoughts-loop` | `beam_width` | `2` | Branches that stay after each level |
+| `ovos-tree-of-thoughts-loop` | `max_depth` | `4` | Levels before the loop asks for the answer |
 
-**Entry point:** `ovos-native-toolcall-loop`
-**Class:** `NativeToolCallEngine` (`ovos_agentic_loop/native_toolcall.py`)
-**Deep dive:** [native-toolcall-loop.md](native-toolcall-loop.md)
+Only the chain-of-thought loop reads `system_prompt`. For the other loops, set the system
+prompt in the [memory section of the persona](opm-integration.md#system-prompt).
 
-Hands the toolboxes to the brain via `continue_chat(tools=...)` and reads structured
-`AgentMessage.tool_calls` back, executing each and feeding results as
-`MessageRole.TOOL` messages. Requires a brain with `supports_tools = True` (e.g.
-`ovos-openai-plugin`); otherwise it transparently falls back to the ReAct text loop.
-Prefer this over ReAct whenever the brain supports native tool-calling, it is more
-reliable and cheaper (the provider parses the calls, not a regex).
+Four loops do not send that prompt with all their model calls:
 
----
+- The plan-and-execute loop sends it only with the plan call.
+- The reflexion loop sends it with the attempts, not with the judge and reflection calls.
+- The CRITIC loop sends it only with the draft call.
+- The tree-of-thoughts loop does not send it.
 
-## ReAct: Reason + Act
+To send a text with each call, set `system_prompt` in the section of the brain.
+`ovos-chat-openai-plugin` adds that text to each call.
 
-**Entry point:** `ovos-react-loop`
-**Class:** `ReActLoopEngine` (`ovos_agentic_loop/react.py:92`)
-**Paper:** Yao et al., 2022. *ReAct: Synergizing Reasoning and Acting in Language Models*
+## ReAct
 
-### How it works
+`ovos-react-loop` gives the brain the tool list as text. The brain writes one tool call,
+the loop runs it, and the loop sends the result back. See [ReAct loop](react-loop.md).
+The pattern is from Yao et al. (2022).
 
-Every iteration the LLM produces a **Thought → Action → Observation** triplet:
+## Native tool calls
 
-```
-Thought: I need the current temperature in Paris.
-Action: get_current_weather
-Action Input: {"latitude": 48.85, "longitude": 2.35, "timezone": "Europe/Paris"}
-Observation: {"temperature": 18, "condition_description": "Partly cloudy", ...}
+`ovos-native-toolcall-loop` gives the toolboxes to the brain and reads structured tool
+calls. It uses ReAct when the brain has no native tool support. See
+[Native tool-call loop](native-toolcall-loop.md).
 
-Thought: I have the data. I can answer now.
-FINAL_ANSWER: It is currently 18 °C and partly cloudy in Paris.
-```
+## Plan and execute
 
-The loop exits on `FINAL_ANSWER:` or when `max_iterations` is exhausted
-(at which point the LLM is asked for its best answer).
+`ovos-plan-execute-loop` follows the plan-first pattern of Wang et al. (2023).
 
-### Loop logic (`react.py:204-250`)
+1. The loop sends the conversation and the tool list, and asks for a numbered plan.
+2. A step is a line that starts with a number and `.` or `)`. Without such a line, the
+   reply is the answer.
+3. For each step, the loop runs a short ReAct cycle. The step ends at `STEP_RESULT:`, or
+   at a reply without a tool call.
+4. The loop sends the question and the step results, and asks for the final answer.
 
-```
-loop_messages = [react_system_prompt] + conversation_history
+A step gets the plan and the earlier results. It does not get the conversation history.
 
-for _ in range(max_iterations):
-    response = brain.continue_chat(loop_messages)
-    if FINAL_ANSWER in response:  → return answer
-    if Action found:
-        result = call_tool(action)
-        append (assistant: response) + (user: "Observation: {result}")
-    else:
-        return response as-is
+## Reflexion
 
-# fallback: ask brain for FINAL_ANSWER
-```
+`ovos-reflexion-loop` follows Shinn et al. (2023).
 
-### Strengths and limits
+1. The loop runs one ReAct attempt.
+2. The brain judges the answer as `SATISFACTORY` or `UNSATISFACTORY`.
+3. A satisfactory answer is the result.
+4. Else the brain writes a short reflection. The next attempt gets all reflections in a
+   system message.
 
-**Strengths:** Simple, predictable, single-LLM-call per iteration.
-**Limits:** The LLM must commit to a complete plan on each turn. It cannot
-backtrack if an early tool call was wrong. Repeated tool-call failures
-consume iterations without recovery.
+After `max_reflections` attempts, the loop returns the last answer.
 
----
+## Self-ask
 
-## Plan-and-Execute
+`ovos-self-ask-loop` follows Press et al. (2022). The brain writes `Follow up:` with one
+question, or `Tool:` and `Tool Input:` to name a tool. The loop sends the result back as
+`Intermediate answer:`. The reply that has `So the final answer is:` ends the loop. A
+reply that has none of these lines is also the answer.
 
-**Entry point:** `ovos-plan-execute-loop`
-**Class:** `PlanAndExecuteEngine` (`ovos_agentic_loop/plan_execute.py:108`)
-**Reference:** Wang et al., 2023. *Plan-and-Solve Prompting*. Also see the
-LangChain Plan-and-Execute agent pattern.
+The loop gives a tool one text, as the argument `query`, `q` or `text`. For a `Follow up:`
+line, it tries the first tool of each toolbox in order. Of the built-in tools, `web_search`
+takes this argument. `get_current_datetime` takes no argument, and it also runs. Put the
+web search toolbox first in `toolboxes`.
 
-### How it works
+Without toolboxes, the loop has no search result to add to a follow-up question. The
+reply of the brain is then the answer.
 
-Planning and execution are **two separate LLM calls** per run.
+## CRITIC
 
-**Phase 1: Plan.** The planner LLM receives the user's request and the full
-tool list, then outputs a numbered list of 3-7 sub-tasks.
+`ovos-critic-loop` follows Gou et al. (2023).
 
-```
-1. Get current weather in Paris
-2. Get current weather in London
-3. Compare and answer which is warmer
-```
+1. The brain writes a draft answer.
+2. Without toolboxes, the draft is the answer.
+3. The brain writes one `CLAIM:`, `TOOL:` and `TOOL INPUT:` block for each claim to check.
+4. The loop calls the tools and asks the brain to revise the draft with the results.
 
-**Phase 2: Execute.** Each step runs through a mini-ReAct sub-loop
-(`max_step_iterations`, default 5).  The output of every completed step is
-appended as context before the next step starts.
+Steps 3 and 4 repeat up to `max_critique_rounds` times. They stop early when the reply
+has `VERIFIED:` or no block. The check gets the question and the draft, not the
+conversation history. The loop gives a tool one text, as the self-ask loop does.
 
-**Phase 3: Synthesize.** A single "summarise all step results" LLM call
-produces the natural-language final answer.
+## Chain of thought
 
-### Loop logic (`plan_execute.py:246-298`)
+`ovos-chain-of-thought-loop` makes one call. Its instruction asks for numbered reasoning
+steps and a `FINAL ANSWER:` line, after Wei et al. (2022) and Kojima et al. (2022). The
+loop returns the text after `FINAL ANSWER:`, or the full reply when the line is absent.
 
-```
-plan = planner_llm(messages + tool_schemas)
-steps = parse_numbered_list(plan)
+## Tree of thoughts
 
-step_results = []
-for step in steps[:max_steps]:
-    result = mini_react_loop(step, completed_so_far, tool_schemas)
-    step_results.append(result)
+`ovos-tree-of-thoughts-loop` does the breadth-first search of Yao et al. (2023). It uses
+only the last user message.
 
-answer = synthesizer_llm(original_request, step_results)
-```
+1. For each branch that stays, the brain writes `n_branches` candidate steps.
+2. The brain gives each step a score from 0 to 10. A reply without a number counts as 5.
+3. The `beam_width` best steps stay.
+4. The first step that contains `ANSWER:` ends the search. The text after it is the answer.
+5. After `max_depth` levels, the brain gets the best branch and writes the answer.
 
-### When to use
+With the default limits, one question costs up to 43 brain calls.
 
-- Requests that naturally decompose into **independent sub-goals** (e.g.
-  "get weather in Paris and London, then compare").
-- Workflows where the full plan must be visible before execution starts
-  (e.g. for logging or human review).
-- Tasks with **more than ~3 tool calls**. ReAct tends to lose track of
-  earlier observations. Plan-and-Execute keeps step outputs explicit.
+## References
 
-### Strengths and limits
-
-**Strengths:** The planner phase produces an auditable, inspectable plan.
-Step outputs are explicit and reusable.
-**Limits:** Costs more LLM calls (1 planner + N executors + 1 synthesizer).
-The plan is fixed after phase 1. If step 2 reveals the plan was wrong, the
-engine cannot replan mid-execution.
+- Gou et al. (2023). CRITIC: Large Language Models Can Self-Correct with Tool-Interactive Critiquing. arXiv:2305.11738
+- Kojima et al. (2022). Large Language Models are Zero-Shot Reasoners. arXiv:2205.11916
+- Press et al. (2022). Measuring and Narrowing the Compositionality Gap in Language Models. arXiv:2210.03350
+- Shinn et al. (2023). Reflexion: Language Agents with Verbal Reinforcement Learning. arXiv:2303.11366
+- Wang et al. (2023). Plan-and-Solve Prompting: Improving Zero-Shot Chain-of-Thought Reasoning by Large Language Models. arXiv:2305.04091
+- Wei et al. (2022). Chain-of-Thought Prompting Elicits Reasoning in Large Language Models. arXiv:2201.11903
+- Yao et al. (2022). ReAct: Synergizing Reasoning and Acting in Language Models. arXiv:2210.03629
+- Yao et al. (2023). Tree of Thoughts: Deliberate Problem Solving with Large Language Models. arXiv:2305.10601
 
 ---
-
-## Reflexion: Self-Reflective Episodic Loop
-
-**Entry point:** `ovos-reflexion-loop`
-**Class:** `ReflexionEngine` (`ovos_agentic_loop/reflexion.py:82`)
-**Paper:** Shinn et al., 2023. *Reflexion: Language Agents with Verbal
-Reinforcement Learning*
-
-### How it works
-
-Reflexion adds an **outer episode loop** around ReAct.  After each episode
-the brain evaluates its own answer.  If unsatisfactory, it generates a
-concise verbal critique (*reflection*) that is prepended to the next
-episode's system prompt.
-
-```
-Episode 1:
-  inner ReAct → answer A
-  Evaluator: UNSATISFACTORY, did not use the weather tool.
-  Reflector: "Reflection: I answered from memory instead of calling
-              get_current_weather. Next time I must use the tool."
-
-Episode 2 (with reflection in context):
-  inner ReAct → answer B
-  Evaluator: SATISFACTORY, answer is complete.
-  → return B
-```
-
-Iteration stops at `SATISFACTORY` or `max_reflections` (default 3).
-
-### Loop logic (`reflexion.py:187-237`)
-
-```
-reflections = []
-
-for episode in range(max_reflections):
-    messages = prepend_reflections(reflections) + original_messages
-    answer = inner_react.continue_chat(messages)
-    ok, feedback = evaluate(original_request, answer)
-    if ok:  → return answer
-    if not last_episode:
-        reflections.append(reflect(original_request, answer, feedback))
-
-return last_answer  # best effort
-```
-
-The inner `ReActLoopEngine` shares the same `brain` and `toolboxes` as the
-outer `ReflexionEngine`.  `set_brain()` propagates to both.
-
-### When to use
-
-- Tasks where a **wrong first attempt is likely** and recovery is cheap
-  (e.g. coding, arithmetic, constrained-slot filling).
-- Situations where the agent has several plausible approaches, reflections
-  steer it away from already-failed strategies.
-- When you want **automatic retry with diagnosis** without building explicit
-  retry logic in the caller.
-
-### Strengths and limits
-
-**Strengths:** Often reaches a correct answer in 2 episodes that ReAct
-would never recover from in one.  No external memory store, reflections
-live in the prompt context.
-**Limits:** Each episode is a full ReAct run. Total LLM calls equal episodes ×
-ReAct iterations + evaluations + reflections. The evaluator can be wrong.
-A false UNSATISFACTORY causes unnecessary retries. A false SATISFACTORY
-causes an early exit with the wrong answer.
-
----
-
-## Self-Ask: Compositional Question Decomposition
-
-**Entry point:** `ovos-self-ask-loop`
-**Class:** `SelfAskEngine` (`ovos_agentic_loop/self_ask.py:112`)
-**Paper:** Press et al., 2022. *Measuring and Narrowing the Compositionality
-Gap in Language Models*
-
-### How it works
-
-The LLM decomposes a complex question into a chain of simpler follow-up
-questions, each answered (typically via search) before the next is asked.
-
-```
-Question: Who is the president of the country that won FIFA World Cup 2022?
-Are follow up questions needed here? Yes.
-Follow up: Which country won FIFA World Cup 2022?
-Intermediate answer: Argentina.
-Follow up: Who is the president of Argentina?
-Intermediate answer: Javier Milei.
-So the final answer is: Javier Milei.
-```
-
-The grammar is intentionally simpler than ReAct, no `Action Input` JSON,
-just a plain text query forwarded to the first available tool.
-
-### Loop logic (`self_ask.py:255-328`)
-
-```
-for _ in range(max_follow_ups):
-    response = brain.continue_chat(loop_messages)
-
-    if "So the final answer is:" in response:  → extract and return
-    if "Tool: X\nTool Input: Q" in response:   → call_named_tool(X, Q)
-    if "Follow up: Q" in response and tools:   → call_first_tool(Q)
-    else:                                       → return response as-is
-
-    append (assistant: response) + (user: "Intermediate answer: {result}")
-```
-
-Without tools the engine still works as a pure-LLM chain-of-thought
-decomposer: the LLM answers each follow-up from its own knowledge.
-
-### When to use
-
-- **Multi-hop knowledge questions** where each intermediate fact is
-  independently look-up-able (e.g. "What language is spoken in the capital
-  of the country that borders X?").
-- Pipelines with a **single search/lookup tool**, the Self-Ask grammar is
-  optimised for a simple `query → result` tool interface rather than
-  multi-argument JSON tools.
-- Situations where you want **explicit intermediate reasoning** visible in
-  the transcript (useful for debugging or citation).
-
-### Strengths and limits
-
-**Strengths:** Very readable traces.  Works with zero tools (pure LLM
-reasoning) or one search tool.  Simple grammar means small/weaker LLMs
-follow the format more reliably than ReAct's JSON Action Input.
-**Limits:** Poor fit for tasks requiring multi-argument tools or side
-effects (write file, run command).  All sub-questions are answered
-sequentially, no parallelism.  Cannot reuse an intermediate answer for
-multiple downstream questions without the LLM re-asking.
-
----
-
-## Chain-of-Thought: Structured Step-by-Step Reasoning
-
-**Entry point:** `ovos-chain-of-thought-loop`
-**Class:** `ChainOfThoughtEngine` (`ovos_agentic_loop/chain_of_thought.py:68`)
-**Papers:** Wei et al., 2022. *Chain-of-Thought Prompting Elicits Reasoning in
-Large Language Models*. Kojima et al., 2022. *Large Language Models are
-Zero-Shot Reasoners* ("Let's think step by step").
-
-### How it works
-
-A single LLM call with a system prompt instructing the model to reason step by
-step before committing to a final answer.  The ``FINAL ANSWER:`` marker is
-extracted from the structured response.
-
-```
-Step 1: 17 × 6 = 102
-Step 2: 102 + 14 = 116
-FINAL ANSWER: 116
-```
-
-No tools, no loop, no iteration.
-
-### Loop logic (`chain_of_thought.py:118-148`)
-
-```
-messages = [cot_system_prompt + optional_extra_prompt] + conversation_history
-response = brain.continue_chat(messages)
-return extract_after("FINAL ANSWER:", response) or response
-```
-
-### When to use
-
-- **Arithmetic and algebra**, multi-step calculation where intermediate
-  values matter.
-- **Logic puzzles and constraint solving**, tasks that require eliminating
-  cases.
-- **Multi-step instruction following**, decomposing "how to do X" questions.
-- Any task where **no external information** is needed. Adding tools would
-  add latency with no benefit.
-- As a cheap **first pass** before escalating to a more expensive loop.
-
-### Strengths and limits
-
-**Strengths:** Exactly one LLM call, lowest latency and cost of all seven
-loops.  Readable reasoning trace in the response.  Zero dependencies on tools
-or external services.
-**Limits:** Hallucination-prone on factual questions, the model reasons from
-its training data only.  Does not retry or self-correct.
-
----
-
-## CRITIC: Tool-Assisted Self-Verification and Revision
-
-**Entry point:** `ovos-critic-loop`
-**Class:** `CRITICEngine` (`ovos_agentic_loop/critic.py:92`)
-**Paper:** Gou et al., 2023. *CRITIC: Large Language Models Can Self-Correct
-with Tool-Interactive Critiquing*
-
-### How it works
-
-Three phases: **draft → critique → revise**.
-
-1. **Draft**: the brain generates an initial answer.
-2. **Critique**: a separate LLM call identifies verifiable claims in the draft
-   and emits ``CLAIM / TOOL / TOOL INPUT`` blocks for each.
-3. **Verify + Revise**: each claim is checked via a tool call. Observations
-   are used to rewrite the answer. Repeats up to ``max_critique_rounds``.
-
-```
-Draft:    "The Eiffel Tower was built in 1887."
-Critique: CLAIM: Built in 1887
-          TOOL: web_search
-          TOOL INPUT: Eiffel Tower construction year
-Verify:   → "Construction 1887-1889; opened 1889."
-Revised:  "The Eiffel Tower was built between 1887 and 1889."
-```
-
-If the brain emits ``VERIFIED: all claims are correct`` the draft is accepted
-without revision.
-
-### Loop logic (`critic.py:198-260`)
-
-```
-draft = brain(messages)
-if no tools: return draft
-
-for _ in range(max_critique_rounds):
-    critique = brain("critique: " + draft)
-    if VERIFIED in critique: break
-    blocks = parse_claim_tool_blocks(critique)
-    if not blocks: break
-    verifications = [call_tool(b.tool, b.tool_input) for b in blocks]
-    draft = brain("revise with: " + verifications)
-return draft
-```
-
-### When to use
-
-- **Factual Q&A** where the answer may contain specific numbers, dates,
-  names, or statistics that can be checked with a search tool.
-- Pipelines where **accuracy is more important than latency** and a single
-  draft pass is not trustworthy enough.
-- Tasks where Reflexion would be overkill (full re-runs) but a lightweight
-  fact-check pass is sufficient.
-
-### Strengths and limits
-
-**Strengths:** Targets errors precisely at the claim level, only
-incorrect facts are revised, the rest of the answer is preserved.  More
-efficient than Reflexion for factual corrections (no full re-run).
-**Limits:** Requires a capable LLM to produce well-formed ``CLAIM/TOOL/TOOL
-INPUT`` blocks reliably.  Works poorly on subjective or opinion questions
-where there is nothing to verify.  With no tools registered, falls back to
-draft-only (equivalent to a simple brain call).
-
----
-
-## Tree-of-Thoughts: Beam Search over Reasoning Paths
-
-**Entry point:** `ovos-tree-of-thoughts-loop`
-**Class:** `TreeOfThoughtsEngine` (`ovos_agentic_loop/tree_of_thoughts.py:108`)
-**Paper:** Yao et al., 2023. *Tree of Thoughts: Deliberate Problem Solving
-with Large Language Models*
-
-### How it works
-
-At each depth level the engine generates ``n_branches`` independent candidate
-reasoning steps, scores each one with a separate evaluator LLM call, and
-keeps only the top ``beam_width`` branches for the next level (beam search).
-
-```
-Depth 0 (root):
-  Branch A: "Try approach X …"   score 4
-  Branch B: "Try approach Y …"   score 9  ← kept (beam_width=1)
-  Branch C: "Try approach Z …"   score 2
-
-Depth 1 (from B):
-  Branch B1: "Refine Y …"   score 7  ← kept
-  Branch B2: "Try Z next …" score 3
-  Branch B3: ANSWER: 42     → return immediately
-```
-
-Any branch that produces ``ANSWER:`` in a generated thought terminates the
-search immediately.  If ``max_depth`` is reached without a natural answer,
-the highest-scored surviving branch is asked to produce a final answer.
-
-### Loop logic (`tree_of_thoughts.py:211-264`)
-
-```
-branches = [_Branch()]  # single empty root
-
-for depth in range(max_depth):
-    candidates = []
-    for branch in branches:
-        for _ in range(n_branches):
-            thought = generate(problem, branch)
-            if ANSWER in thought: return answer
-            score = evaluate(problem, branch, thought)
-            candidates.append((branch + thought, score))
-
-    # keep top beam_width by score
-    branches = sorted(candidates, key=score)[:beam_width]
-
-return force_answer(best_branch)
-```
-
-LLM calls per run: ``depth × n_branches × 2`` (generator + evaluator per
-branch per level) + 1 optional force_answer.
-
-### When to use
-
-- Problems with **multiple competing solution strategies** where it is not
-  clear upfront which approach will work (combinatorics, coding, planning).
-- Tasks where **early commitment** (as in ReAct) leads to dead ends, ToT
-  can explore and abandon a branch before committing to it.
-- **Creative tasks** (writing, brainstorming) where you want the LLM to
-  generate diverse options and keep the best.
-
-### Strengths and limits
-
-**Strengths:** Can recover from locally-plausible but globally-poor choices
-by keeping competing branches alive.  The evaluator provides an explicit
-quality signal at each step.
-**Limits:** Most expensive of the seven loops, LLM call count grows as
-``depth × n_branches × 2``.  The evaluator itself can be biased or wrong.
-Only BFS/beam-search is implemented. DFS with backtracking is not, because of
-the context window cost.
-
----
-
-## Comparison table
-
-| Property | CoT | ReAct | Plan+Exec | Reflexion | Self-Ask | CRITIC | ToT |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| LLM calls (min) | 1 | 1-N | 3+N | 2-(3+N)×E | 1-N | 2 | d×b×2 |
-| Supports multi-arg tools | No | Yes | Yes | Yes | partial | partial | No |
-| Can self-correct | No | No | No | Yes | No | Yes | partial |
-| Produces auditable plan/trace | Yes | No | Yes | No | Yes | Yes | Yes |
-| Works without tools | Yes | Yes | Yes | Yes | Yes | Yes* | Yes |
-| Best for | reasoning | general | multi-step | correctness | multi-hop QA | factual Q&A | hard problems |
-
-*CRITIC without tools skips critique phases and returns the draft directly.*
-
-*CoT means Chain-of-Thought. E is episodes. N is tool calls. d is depth. b is n_branches.*
-
----
-
-## Composing loops
-
-All seven engines are standard `ChatEngine` / `AgenticLoopEngine` subclasses.
-You can nest them or wrap them in any persona config:
-
-```json
-{
-  "solvers": ["ovos-reflexion-loop"],
-  "plugin-config": {
-    "ovos-reflexion-loop": {
-      "brain": "ovos-chat-openai-plugin",
-      "max_reflections": 2,
-      "max_iterations": 8,
-      "toolboxes": ["ovos-web-search-tools", "ovos-filesystem-tools"]
-    }
-  }
-}
-```
-
-The `ReflexionEngine` internally builds a `ReActLoopEngine` configured
-with the same `brain` and `toolboxes`. No extra wiring is required.
-
----
-[Home](../README.md) · [Native Tool-Call →](native-toolcall-loop.md)
+[← Prev](index.md) · [Home](index.md) · [Next →](react-loop.md)

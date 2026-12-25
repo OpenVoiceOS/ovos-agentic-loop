@@ -1,112 +1,112 @@
-# OPM Plugin Integration
+# Personas, Python and plugins
 
-## Entry Point Groups
+<!-- agent-hint
+covers: entry point names, how a persona calls a loop, the Python API and how to write a loop
+source: pyproject.toml, ovos_agentic_loop/base.py, ovos_agentic_loop/factory.py, ovos_agentic_loop/react.py
+generated: no
+verify: python3 docs/check_examples.py
+see: loop-architectures.md
+-->
 
-This package uses three OPM entry-point groups:
+This page lists the names that you write in a configuration, and shows how to use or
+extend the loops in Python.
 
-| Group | OPM Function | Purpose |
+## Entry points
+
+| Group | Name | Class |
 | :--- | :--- | :--- |
-| `opm.agents.chat` | `find_chat_plugins()` / `load_chat_plugin()` | LLM chat engines (includes agentic loops) |
-| `opm.agents.toolbox` | `find_toolbox_plugins()` | Tool collections for agent loops |
-| `opm.agents.memory` | (context manager discovery) | Conversation context builders |
-| `opm.agents.skill_md` | `importlib.metadata.entry_points()` | SKILL.md path registration (used by SkillMDLoader) |
+| `opm.agents.chat` | `ovos-react-loop` | `ReActLoopEnginePlugin` |
+| `opm.agents.chat` | `ovos-native-toolcall-loop` | `NativeToolCallEnginePlugin` |
+| `opm.agents.chat` | `ovos-plan-execute-loop` | `PlanAndExecuteEnginePlugin` |
+| `opm.agents.chat` | `ovos-reflexion-loop` | `ReflexionEnginePlugin` |
+| `opm.agents.chat` | `ovos-self-ask-loop` | `SelfAskEnginePlugin` |
+| `opm.agents.chat` | `ovos-chain-of-thought-loop` | `ChainOfThoughtEnginePlugin` |
+| `opm.agents.chat` | `ovos-critic-loop` | `CRITICEnginePlugin` |
+| `opm.agents.chat` | `ovos-tree-of-thoughts-loop` | `TreeOfThoughtsEnginePlugin` |
+| `opm.agents.toolbox` | `ovos-skill-md-toolbox` | `SkillMDToolBox` |
+| `opm.agents.toolbox` | `ovos-filesystem-tools` | `FileSystemToolBox` |
+| `opm.agents.toolbox` | `ovos-shell-tools` | `ShellToolBox` |
+| `opm.agents.toolbox` | `ovos-web-search-tools` | `WebSearchToolBox` |
+| `opm.agents.toolbox` | `ovos-clock-tools` | `ClockToolBox` |
+| `opm.agents.toolbox` | `ovos-math-tools` | `MathToolBox` |
+| `opm.agents.memory` | `ovos-agents-md-context-plugin` | `AgentsMDContextManager` |
 
----
+## In a persona
 
-## How ovos-persona Loads These Plugins
+`ovos-persona` creates each loop in `handlers` with the section of the same name. The
+loop then reads `brain`, `toolboxes` and its limits from that section. It gives the brain
+and each toolbox the subsection with their name.
 
-`ovos-persona` (`ovos_persona/solvers.py`) calls `get_utterance_handler_plugins()` (`solvers.py:22`), which aggregates results from multiple OPM `find_*` functions. `find_chat_plugins()` is included, which returns all `opm.agents.chat` entry points. `ReActLoopEnginePlugin` appears in this map when installed.
+A toolbox or a brain that does not load is not a startup error. An absent toolbox gives a
+warning, and the loop runs without it. An absent brain gives the answer
+`Error: no brain configured.`
 
-`QuestionSolversService.load_plugins()` (`solvers.py:43`) instantiates each plugin with `plug_class(config=config)`. The config is looked up by plugin ID from the persona config dict.
+A loop returns its answer when all its steps are complete. It does not stream while it
+works. `ovos-persona` then speaks the answer line by line.
 
-At chat time, `QuestionSolversService.chat_completion()` (`solvers.py:71`) calls `module.continue_chat(messages, session_id=..., lang=..., units=...)` for any `ChatEngine` instance. `ReActLoopEnginePlugin` is a `ChatEngine` subclass, so this dispatch path is used directly. The persona does not know or care that the engine runs an internal loop.
+## System prompt
 
----
-
-## ToolBox → Persona Message Bus Protocol
-
-`ToolBox.bind(bus)` (OPM `agent_tools.py:89`) registers two handlers:
-
-### Discovery
-
-- **Trigger**: `ovos.persona.tools.discover`
-- **Handler**: `ToolBox.handle_discover()` (`agent_tools.py:112`)
-- **Response**: `message.response({"tools": self.tool_json_list, "toolbox_id": self.toolbox_id})`
-
-`tool_json_list` is a list of dicts with JSON Schema for each tool's arguments and outputs (`agent_tools.py:290`). A persona service can broadcast `ovos.persona.tools.discover` and collect schemas from all bound toolboxes.
-
-### Tool Call
-
-- **Trigger**: `ovos.persona.tools.<toolbox_id>.call`
-- **Message data**: `{"name": "tool_name", "kwargs": {...}}`
-- **Handler**: `ToolBox.handle_call()` (`agent_tools.py:128`)
-- **Response (success)**: `{"result": result.model_dump(), "toolbox_id": "..."}`
-- **Response (error)**: `{"error": "ExceptionType: message", "toolbox_id": "..."}`
-
-Note: `ReActLoopEngine` in this package calls tools **directly** via `tb.call_tool()` and does **not** use the message bus. The bus protocol is available to any external consumer (e.g. a persona service that wants to call tools over the bus from a separate process).
-
----
-
-## How to Register a New ToolBox
-
-1. Create a class inheriting from `ToolBox` (OPM `agent_tools.py:56`).
-2. Set a unique `toolbox_id` class attribute.
-3. Implement `discover_tools() -> List[AgentTool]`.
-4. Register in `pyproject.toml`:
-
-```toml
-[project.entry-points."opm.agents.toolbox"]
-my-custom-tools = "my_package.toolboxes:MyToolBox"
-```
-
-5. The toolbox can then be referenced by its entry point name in any `ReActLoopEngine` config:
+The default memory plugin of a persona takes a `system_prompt`. It goes at the top level
+of the persona file, not in the loop section:
 
 ```json
 {
+  "name": "Helper",
+  "handlers": ["ovos-react-loop"],
+  "ovos-agents-short-term-memory-plugin": {
+    "system_prompt": "You are a short and exact assistant."
+  },
   "ovos-react-loop": {
-    "toolboxes": ["my-custom-tools"],
-    "my-custom-tools": { "option": "value" }
+    "brain": "ovos-chat-openai-plugin",
+    "ovos-chat-openai-plugin": {
+      "api_url": "http://localhost:11434/v1",
+      "model": "<model-name>",
+      "allow_system_prompts": true
+    }
   }
 }
 ```
 
-`AgenticLoopEngine._load_toolboxes_from_config()` (`base.py:50`) calls `find_toolbox_plugins()` and instantiates the matching class as `cls(config=self.config.get(tid, {}), bus=bus)` for each entry in `config["toolboxes"]`.
+## Python
 
----
-
-## How to Register a New SKILL.md Package
-
-Any package can expose a `SKILL.md` as a tool by adding an entry point under `opm.agents.skill_md`:
-
-```toml
-[project.entry-points."opm.agents.skill_md"]
-my-skill-name = "my_package:SKILL_MD_PATH"
-```
-
-In `my_package/__init__.py`:
+`load_toolboxes()` replaces the toolboxes of a loop. `set_brain()` sets the brain to a
+chat engine that you made.
 
 ```python
-import os
-SKILL_MD_PATH: str = os.path.join(os.path.dirname(__file__), "SKILL.md")
+from ovos_agentic_loop.react import ReActLoopEngine
+from ovos_agentic_loop.tools import ClockToolBox, WebSearchToolBox
+
+engine = ReActLoopEngine({"max_iterations": 5})
+engine.set_brain(brain)  # a ChatEngine instance
+engine.load_toolboxes([ClockToolBox(), WebSearchToolBox()])
 ```
 
-After install, `SkillMDLoader._discover_via_entry_points()` (`loader.py:79`) will find and parse the file. No further configuration is needed.
+The classes of the eight loops are `ReActLoopEngine`, `NativeToolCallEngine`,
+`PlanAndExecuteEngine`, `ReflexionEngine`, `SelfAskEngine`, `ChainOfThoughtEngine`,
+`CRITICEngine` and `TreeOfThoughtsEngine`.
 
-Alternatively, include the file in the package data so it is listed in the distribution RECORD. `_discover_via_package_data()` (`loader.py:114`) will find it automatically without an entry point.
+## Your own loop
+
+Subclass `AgenticLoopEngine` from `ovos_agentic_loop.base`. It fills `self.toolboxes`
+from the `toolboxes` key. Your class gets its brain and implements `continue_chat`:
+
+```python
+from ovos_agentic_loop.base import AgenticLoopEngine
+
+
+class MyLoop(AgenticLoopEngine):
+    def continue_chat(self, messages, session_id="default", lang=None,
+                      units=None, tools=None):
+        ...
+```
+
+Keep the `tools` argument, because a caller can pass it to any chat engine. Register the
+class in your package:
+
+```toml
+[project.entry-points."opm.agents.chat"]
+my-loop = "my_package:MyLoop"
+```
 
 ---
-
-## ReActLoopEnginePlugin: OPM Factory Pattern
-
-`ReActLoopEnginePlugin` (`factory.py:8`) is a zero-body subclass of `ReActLoopEngine`. This pattern is used throughout OVOS: the entry point target must be a stable class reference in a dedicated factory module. The actual implementation lives in `react.py`. If the implementation class name changes, only `factory.py` needs updating; `pyproject.toml` is unaffected.
-
----
-
-## AgentsMDContextManager: Memory Plugin
-
-`AgentsMDContextManager` is registered under `opm.agents.memory`. The OPM group name mirrors the `AgentContextManager` base class. Persona services that support this group can load context managers by plugin ID and call `build_conversation_context(utterance, lang)` to receive the assembled message list.
-
-Cross-reference: `ovos-persona` uses `BasicShortTermMemory` (`ovos_persona/memory.py:6`) as its default context manager. `AgentsMDContextManager` can replace or supplement this for agents that need AGENTS.md-driven context.
-
----
-[← AGENTS.md](agents-md.md) · [Home](../README.md)
+[← Prev](agents-md.md) · [Home](index.md) · [Next →](index.md)
