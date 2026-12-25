@@ -32,7 +32,7 @@ You are an advisor for units of measurement. Answer in one sentence.
 
 The tool takes `task`, which is necessary, and `context`, which is optional. The toolbox
 sends the body as the system message and `task`, with `context`, as the user message. It returns `result`,
-which is the reply, and `skill_used`, which is the name of the file.
+which is the reply, and `skill_used`, which is the `name` value from the header of the file.
 
 `ovos-chat-openai-plugin` removes system messages unless `allow_system_prompts` is `true`.
 

@@ -36,7 +36,7 @@ Put the settings of a toolbox in the section of the loop, under the toolbox name
 
 | Toolbox | Key | Default | Effect |
 | :--- | :--- | :--- | :--- |
-| `ovos-filesystem-tools` | `root_path` | `"."` | Base directory for relative paths. It is not a security boundary |
+| `ovos-filesystem-tools` | `root_path` | `"."` | Base directory of the file tools. A `path` argument outside it is refused, but it is not a security boundary |
 | `ovos-filesystem-tools` | `allow_write` | `true` | `false` turns `write_file` off |
 | `ovos-shell-tools` | `allow_shell` | `false` | `run_command` runs commands only when `true` |
 | `ovos-shell-tools` | `allowed_commands` | `[]` | A filter on how a command starts. It is not a security boundary |

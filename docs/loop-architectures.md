@@ -53,6 +53,16 @@ Put a key in the section of its loop. All loops also read `brain`.
 Only the chain-of-thought loop reads `system_prompt`. For the other loops, set the system
 prompt in the [memory section of the persona](opm-integration.md#system-prompt).
 
+Four loops do not send that prompt with all their model calls:
+
+- The plan-and-execute loop sends it only with the plan call.
+- The reflexion loop sends it with the attempts, not with the judge and reflection calls.
+- The CRITIC loop sends it only with the draft call.
+- The tree-of-thoughts loop does not send it.
+
+To send a text with each call, set `system_prompt` in the section of the brain.
+`ovos-chat-openai-plugin` adds that text to each call.
+
 ## ReAct
 
 `ovos-react-loop` gives the brain the tool list as text. The brain writes one tool call,
@@ -143,9 +153,9 @@ With the default limits, one question costs up to 43 brain calls.
 - Kojima et al. (2022). Large Language Models are Zero-Shot Reasoners. arXiv:2205.11916
 - Press et al. (2022). Measuring and Narrowing the Compositionality Gap in Language Models. arXiv:2210.03350
 - Shinn et al. (2023). Reflexion: Language Agents with Verbal Reinforcement Learning. arXiv:2303.11366
-- Wang et al. (2023). Plan-and-Solve Prompting: Improving Zero-Shot Chain-of-Thought Reasoning by Large Language Models.
+- Wang et al. (2023). Plan-and-Solve Prompting: Improving Zero-Shot Chain-of-Thought Reasoning by Large Language Models. arXiv:2305.04091
 - Wei et al. (2022). Chain-of-Thought Prompting Elicits Reasoning in Large Language Models. arXiv:2201.11903
-- Yao et al. (2022). ReAct: Synergizing Reasoning and Acting in Language Models.
+- Yao et al. (2022). ReAct: Synergizing Reasoning and Acting in Language Models. arXiv:2210.03629
 - Yao et al. (2023). Tree of Thoughts: Deliberate Problem Solving with Large Language Models. arXiv:2305.10601
 
 ---
